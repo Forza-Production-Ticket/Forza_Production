@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E-Tiket Mafia Kawe</title>
+<link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=DM+Sans:wght@400;700;800&display=swap" rel="stylesheet">
+<style>
+  body{margin:0;padding:16px;background:#1b1220;font-family:system-ui,sans-serif;color:#241a2b}
+  .tiket{max-width:380px;margin:0 auto;background:#fff;border-radius:16px;padding:20px;text-align:center}
+  h1{margin:0;font-size:22px}
+  p{margin:4px 0;color:#5d4f66;font-size:14px}
+  #status{margin:14px 0;padding:14px;border-radius:10px;font-weight:800;font-size:20px;border:3px solid;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .cek{background:#eee;color:#444}
+  .lunas{background:#d8f5dd;color:#11632a}
+  .belum{background:#ffe9c2;color:#7a4b00}
+  .tolak{background:#ffd9d9;color:#8f1111}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;text-align:left;margin:14px 0}
+  dt{color:#5d4f66}
+  dd{margin:0;font-weight:700;text-align:right}
+  #qr{display:flex;justify-content:center;margin:12px 0}
+  #kode{font-family:monospace;font-size:22px;font-weight:700}
+  canvas.kartu{width:100%;height:auto;border-radius:10px;margin-top:8px}
+  .satu{margin-bottom:16px}
+  button{margin-top:6px;width:100%;padding:12px;border:0;border-radius:10px;background:#241a2b;color:#fff;font-size:16px}
+  @media print{body{background:#fff;padding:0}button,.layar,.tiket>h1,.tiket>p,#status{display:none}.tiket{padding:0}.satu{break-inside:avoid;break-after:page;margin:0}.satu:last-child{break-after:auto}canvas.kartu{width:auto;max-width:100%;max-height:95vh;-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+  /* tema Forza */
+  @media screen{
+    body{background:#17101a radial-gradient(600px 400px at 85% -5%,rgba(255,90,44,.25),transparent 60%);font-family:"DM Sans",system-ui,sans-serif;color:#f6efe4}
+    .tiket{background:#231824;border:1px solid #47364e}
+    .tiket>h1{font-family:"Alfa Slab One",Georgia,serif;font-weight:400;color:#ffd23f}
+    .tiket p,dt{color:#b9abbe}
+    button{background:#ff5a2c;color:#1a0904;font-weight:800;border-radius:999px;font-family:inherit}
+    button:active{transform:scale(.97)}
+  }
+  .panggung{position:relative;perspective:900px}
+  .kartu3d{position:relative;transform:rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));transition:transform .15s ease-out}
+  .kartu3d canvas.kartu{display:block;cursor:pointer}
+  .denyut{position:absolute;width:11%;aspect-ratio:1;border:3px solid #ffd23f;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;animation:denyut 1.4s ease-out infinite}
+  @keyframes denyut{0%{scale:.7;opacity:1}100%{scale:1.8;opacity:0}}
+  .petunjuk{min-height:22px;font-weight:700}
+  .konfeti{position:fixed;top:-12px;width:9px;height:14px;pointer-events:none;animation:jatuh 2.4s linear forwards}
+  @keyframes jatuh{to{transform:translateY(105vh) rotate(720deg)}}
+  @media (prefers-reduced-motion:reduce){.denyut{animation:none}.kartu3d{transform:none}.konfeti{display:none}}
+  @media print{.denyut,.petunjuk,.konfeti{display:none!important}.kartu3d{transform:none}}
+</style>
+</head>
+<body>
+<main class="tiket">
+  <h1>Mafia Kawe</h1>
+  <p>SMK Multicomp</p>
+  <div id="status" class="cek" role="status">Memeriksa…</div>
+  <div id="daftar"></div>
+  <p>Status yang berlaku adalah yang tampil saat QR discan, bukan yang tercetak.</p>
+  <p class="layar" id="waktu"></p>
+  <button type="button" onclick="window.print()">Cetak / Simpan PDF (semua tiket)</button>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const DB = "https://forza-fe0d3-default-rtdb.asia-southeast1.firebasedatabase.app";
+const $ = id => document.getElementById(id);
+const kode = (new URLSearchParams(location.search).get("kode") || "").toUpperCase();
+const kursiScan = (new URLSearchParams(location.search).get("kursi") || "").toUpperCase();
+const sah = /^FZT-[A-Z0-9]{1,8}$/.test(kode) && /^([A-D][1-4])?$/.test(kursiScan);
+let sudahGambar = false;
+
+// Posisi kursi pada denah (lebar 560, tinggi 400)
+const POSISI = {
+  C1:[40,90], C2:[92,90], C3:[468,90], C4:[520,90],
+  D1:[130,210], D2:[195,210], D3:[365,210], D4:[430,210],
+  A1:[38,330], A2:[90,330], A3:[142,330], A4:[194,330],
+  B1:[366,330], B2:[418,330], B3:[470,330], B4:[522,330]
+};
+const letak = id => ({
+  A: "Baris belakang, sebelah KIRI proyektor",
+  B: "Baris belakang, sebelah KANAN proyektor",
+  C: "Baris depan dekat layar, sisi " + (Number(id[1]) <= 2 ? "KIRI" : "KANAN"),
+  D: "Lesehan VIP di tengah, sisi " + (Number(id[1]) <= 2 ? "KIRI" : "KANAN")
+})[id[0]];
+
+const JUDUL = '"Alfa Slab One", Georgia, serif', ISI = '"DM Sans", system-ui, sans-serif';
+
+function buatTiket(t, kursi){
+  const c = document.createElement("canvas");
+  c.className = "kartu"; c.width = 600; c.height = 1040;
+  const g = c.getContext("2d");
+  const bulat = (x, y, w, h, r, warna) => {
+    g.fillStyle = warna; g.beginPath(); g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.fill();
+  };
+  const lingkar = (x, y, rx, ry, warna) => { g.fillStyle = warna; g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); g.fill(); };
+  const tulis = (teks, x, y, ukuran, warna, font, tebal) => {
+    g.fillStyle = warna; g.font = (tebal ? "800 " : "") + ukuran + "px " + (font || ISI);
+    g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(teks, x, y, 550);
+  };
+
+  g.fillStyle = "#17101a"; g.fillRect(0, 0, 600, 1040);
+  g.fillStyle = "#ffd23f"; g.fillRect(0, 0, 600, 72);
+  tulis("MAFIA KAWE", 300, 38, 36, "#17101a", JUDUL);
+  tulis("SMK Multicomp · " + t.jadwal, 300, 98, 18, "#b9abbe");
+  tulis(t.nama, 300, 134, 28, "#f6efe4", ISI, true);
+  tulis("Kelas " + t.kelas, 300, 166, 19, "#b9abbe");
+  tulis("KURSI " + kursi, 300, 208, 42, "#ff5a2c", JUDUL);
+
+  // QR di kartu terang supaya mudah discan
+  bulat(180, 238, 240, 240, 14, "#fff");
+  const link = location.origin + location.pathname + "?kode=" + kode + "&kursi=" + kursi;
+  if (window.QRCode){
+    const wadah = document.createElement("div");
+    new QRCode(wadah, { text: link, width: 216, height: 216 });
+    const q = wadah.querySelector("canvas");
+    if (q) g.drawImage(q, 192, 250, 216, 216);
+  } else tulis("QR gagal dimuat", 300, 358, 20, "#8f1111", ISI, true);
+
+  // Garis sobekan tiket
+  g.strokeStyle = "#47364e"; g.lineWidth = 3; g.setLineDash([10, 9]);
+  g.beginPath(); g.moveTo(24, 502); g.lineTo(576, 502); g.stroke(); g.setLineDash([]);
+  lingkar(0, 502, 18, 18, "#fff"); lingkar(600, 502, 18, 18, "#fff");
+
+  // Denah
+  g.save(); g.translate(20, 525);
+  bulat(0, 0, 560, 400, 22, "#231824");
+  tulis("L A Y A R", 280, 28, 22, "#f6efe4", JUDUL);
+  g.fillStyle = "#f6efe4"; g.fillRect(40, 46, 480, 5);
+  const sinar = g.createLinearGradient(0, 52, 0, 80);
+  sinar.addColorStop(0, "rgba(246,239,228,.25)"); sinar.addColorStop(1, "rgba(246,239,228,0)");
+  g.fillStyle = sinar; g.fillRect(55, 52, 450, 28);
+  bulat(80, 138, 160, 32, 4, "#c49a63"); bulat(340, 138, 160, 32, 4, "#c49a63");
+  bulat(25, 175, 510, 70, 8, "#6b3a3c");
+  bulat(255, 325, 50, 40, 4, "#8b5a2b"); lingkar(280, 320, 9, 9, "#e8e2ff");
+  tulis("Proyektor", 280, 380, 13, "#b9abbe");
+  for (const [id, [x, y]] of Object.entries(POSISI)){
+    const dipilih = id === kursi, vip = id[0] === "D";
+    g.globalAlpha = dipilih ? 1 : .4;
+    if (dipilih){ g.shadowColor = "#ffd23f"; g.shadowBlur = 22; }
+    const warna = dipilih ? "#ffd23f" : vip ? "#33c4b3" : "#ff5a2c";
+    if (vip) lingkar(x, y, 29, 21, warna);
+    else {
+      bulat(x - 21, y - 25, 42, 40, 13, warna);
+      bulat(x - 24, y + 6, 48, 20, 5, dipilih ? "#e0ad00" : "#c93a16");
+    }
+    g.shadowBlur = 0; g.globalAlpha = 1;
+    tulis(id, x, y - (vip ? 0 : 7), 18, dipilih || vip ? "#17101a" : "#f6efe4", ISI, true);
+  }
+  g.restore();
+
+  tulis("Kursi KUNING = tempat dudukmu", 300, 950, 18, "#ffd23f");
+  tulis(letak(kursi), 300, 982, 23, "#f6efe4", ISI, true);
+  tulis(kode + " · satu QR untuk satu orang", 300, 1016, 15, "#b9abbe");
+  return c;
+}
+
+// Tiket cetak (desain krem), satu per kursi
+function buatCetak(t, kursi){
+  const c = document.createElement("canvas");
+  c.className = "kartu"; c.width = 540; c.height = 940;
+  const g = c.getContext("2d");
+  const tulis = (teks, x, y, ukuran, warna, rata, font, berat, maks) => {
+    g.fillStyle = warna; g.font = (berat || 400) + " " + ukuran + "px " + (font || ISI);
+    g.textAlign = rata || "left"; g.textBaseline = "middle"; g.fillText(teks, x, y, maks || 466);
+  };
+  g.fillStyle = "#f6efe4"; g.fillRect(0, 0, 540, 940);
+  tulis("Mafia Kawe", 37, 62, 50, "#17101a", "left", JUDUL);
+  tulis("SMK Multicomp", 37, 112, 26, "#5d4f66");
+  const baris = [["Nama", t.nama + " (" + t.kelas + ")"], ["Jadwal", t.jadwal.replace(/ \(Sesi.*/, "")], ["Sesi", (t.jadwal.match(/Sesi (\d+)/) || [])[1] || "-"], ["Paket", t.paket || "-"], ["Kursi", kursi]];
+  baris.forEach(([label, isi], i) => {
+    const y = 170 + i * 50;
+    tulis(label, 37, y, 26, "#5d4f66");
+    tulis(isi, 505, y, 26, "#17101a", "right", ISI, 800, 360);
+  });
+  g.strokeStyle = "#c9bfb0"; g.lineWidth = 4; g.setLineDash([12, 8]);
+  g.beginPath(); g.moveTo(37, 420); g.lineTo(505, 420); g.stroke(); g.setLineDash([]);
+  g.fillStyle = "#231824";
+  for (const x of [0, 540]){ g.beginPath(); g.arc(x, 408, 22, 0, Math.PI * 2); g.fill(); }
+  tulis("Total pesanan", 37, 478, 28, "#17101a", "left", ISI, 800, 200);
+  tulis(t.total, 505, 478, 52, "#c93a16", "right", JUDUL, 400, 260);
+
+  const link = location.origin + location.pathname + "?kode=" + kode + "&kursi=" + kursi;
+  g.fillStyle = "#fff"; g.fillRect(130, 530, 280, 280);
+  if (window.QRCode){
+    const wadah = document.createElement("div");
+    new QRCode(wadah, { text: link, width: 248, height: 248 });
+    const q = wadah.querySelector("canvas");
+    if (q) g.drawImage(q, 146, 546, 248, 248);
+  } else tulis("QR gagal dimuat", 270, 670, 22, "#8f1111", "center");
+  tulis("Scan untuk cek status & letak kursi", 270, 845, 22, "#17101a", "center", ISI, 800);
+  tulis(kode + " · satu QR untuk satu orang", 270, 885, 19, "#5d4f66", "center");
+  return c;
+}
+
+// Efek miring, kursi berdenyut, dan ketuk kursi untuk info letaknya
+function bungkusInteraktif(c, kursi, petunjuk){
+  const panggung = document.createElement("div"), kartu = document.createElement("div"), denyut = document.createElement("span");
+  panggung.className = "panggung"; kartu.className = "kartu3d"; denyut.className = "denyut";
+  const [x, y] = POSISI[kursi];
+  denyut.style.left = (20 + x) / 600 * 100 + "%";
+  denyut.style.top = "calc(8px + " + (525 + y) / 1040 + " * (100% - 8px))";
+  kartu.append(c, denyut); panggung.appendChild(kartu);
+  const rata = () => { kartu.style.setProperty("--rx", "0deg"); kartu.style.setProperty("--ry", "0deg"); };
+  kartu.addEventListener("pointermove", e => {
+    const r = kartu.getBoundingClientRect();
+    kartu.style.setProperty("--ry", ((e.clientX - r.left) / r.width - .5) * 10 + "deg");
+    kartu.style.setProperty("--rx", (.5 - (e.clientY - r.top) / r.height) * 8 + "deg");
+  });
+  kartu.addEventListener("pointerleave", rata);
+  kartu.addEventListener("pointercancel", rata);
+  c.addEventListener("click", e => {
+    const r = c.getBoundingClientRect();
+    const px = (e.clientX - r.left) / r.width * 600 - 20, py = (e.clientY - r.top) / r.height * 1040 - 525;
+    const kena = Object.entries(POSISI).find(([, p]) => Math.hypot(p[0] - px, p[1] - py) < 32);
+    if (!kena) return;
+    petunjuk.textContent = (kena[0] === kursi ? "⭐ Kursimu " : "Kursi ") + kena[0] + ": " + letak(kena[0]);
+    if (navigator.vibrate) navigator.vibrate(30);
+  });
+  return panggung;
+}
+
+function konfeti(){
+  const warna = ["#ffd23f", "#ff5a2c", "#33c4b3", "#f6efe4"];
+  for (let i = 0; i < 50; i++){
+    const k = document.createElement("i");
+    k.className = "konfeti";
+    k.style.left = Math.random() * 100 + "vw";
+    k.style.background = warna[i % 4];
+    k.style.animationDelay = Math.random() * .8 + "s";
+    document.body.appendChild(k);
+    setTimeout(() => k.remove(), 3500);
+  }
+}
+
+function gambarSemua(t, daftar){
+  for (const kursi of daftar){
+    const bungkus = document.createElement("div");
+    bungkus.className = "satu";
+    const info = document.createElement("p");
+    info.className = "layar"; info.id = "masuk-" + kursi;
+    const c = kursiScan ? buatTiket(t, kursi) : buatCetak(t, kursi);
+    const tombol = document.createElement("button");
+    tombol.type = "button"; tombol.textContent = "Simpan PNG kursi " + kursi;
+    tombol.onclick = () => {
+      const a = document.createElement("a");
+      a.download = "tiket-" + kode + "-" + kursi + ".png";
+      a.href = c.toDataURL("image/png");
+      document.body.appendChild(a); a.click(); a.remove();
+    };
+    const petunjuk = document.createElement("p");
+    petunjuk.className = "petunjuk layar"; petunjuk.textContent = "Ketuk kursi di denah untuk lihat letaknya";
+    if (kursiScan) bungkus.append(info, bungkusInteraktif(c, kursi, petunjuk), petunjuk, tombol);
+    else bungkus.append(info, c, tombol);
+    $("daftar").appendChild(bungkus);
+  }
+}
+
+
+function status(kelas, teks){ $("status").className = kelas; $("status").textContent = teks; }
+
+async function ambil(path){
+  const r = await fetch(DB + path + ".json", { cache: "no-store" });
+  if (!r.ok) throw new Error("http " + r.status);
+  return r.json();
+}
+
+async function cek(){
+  try {
+    const [t, b, m] = await Promise.all([ambil("/tiket/" + kode), ambil("/bayar/" + kode), ambil("/masuk/" + kode)]);
+    if (!t) return status("tolak", "TIKET TIDAK DITEMUKAN");
+    const semua = t.kursi.split(", ").filter(k => POSISI[k]);
+    if (kursiScan && !semua.includes(kursiScan)) return status("tolak", "KURSI TIDAK SESUAI TIKET");
+    const daftar = kursiScan ? [kursiScan] : semua;
+    if (!sudahGambar){
+      sudahGambar = true;
+      if (document.fonts) await Promise.race([
+        Promise.all([document.fonts.load('36px "Alfa Slab One"'), document.fonts.load('800 20px "DM Sans"'), document.fonts.load('20px "DM Sans"')]),
+        new Promise(r => setTimeout(r, 2500))
+      ]).catch(() => {});
+      gambarSemua(t, daftar);
+    }
+    const v = String(b).toLowerCase();
+    const lunas = v === "true" || v === "lunas";
+    daftar.forEach(k => $("masuk-" + k).textContent = m && m[k] ? "Kursi " + k + ": SUDAH MASUK" : "Kursi " + k + ": belum masuk");
+    if (!lunas) status("belum", "BELUM BAYAR");
+    else if (kursiScan && m && m[kursiScan]) status("tolak", "SUDAH DIPAKAI");
+    else {
+      if ($("status").className !== "lunas") konfeti();
+      status("lunas", "LUNAS ✓");
+    }
+    $("waktu").textContent = "Diperiksa " + new Date().toLocaleTimeString("id-ID");
+  } catch(e){
+    status("tolak", "GAGAL MEMERIKSA, cek koneksi");
+  }
+}
+
+if (sah){
+  cek();
+  setInterval(cek, 5000);
+} else {
+  status("tolak", "KODE TIKET TIDAK VALID");
+}
+</script>
+</body>
+</html>
